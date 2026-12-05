@@ -25,7 +25,8 @@ probes:
   - dependency_can_declare_extractors
   - yield_dependency_runs_finally_not_code_after_bare_yield
   - dependency_override_context_manager
-  - dependencies_are_not_cached_per_request
+  - dependencies_are_cached_per_request
+  - depend_use_cache_false_runs_each_declaration
   - router_and_app_level_dependencies_run_for_every_route
   - dependency_raising_http_exception_short_circuits
 sources:
@@ -51,6 +52,9 @@ Behaviour that applies to every request regardless of the handler is middleware
   — especially whether they take a context parameter.
 - The installed version: before 1.0.0rc1 every dependency received `ctx` first; from rc1
   only those declared with `get_context=True` do.
+- Whether the release caches every dependency per request: after 1.3.1 leaf dependencies
+  are cached too and `Depend(..., use_cache=...)` exists; earlier 1.x only deduplicated
+  dependencies that declared a nested `Depend(...)`.
 
 ## How
 
@@ -79,6 +83,20 @@ async def index(
 ):
     ...
 ```
+
+**Caching.** Results are cached **per request** by default: the same dependency
+callable resolved twice in one request runs once, and both parameters receive the
+same object. Pass `use_cache=False` to make a dependency run on every declaration
+(a nonce, a fresh token):
+
+```python
+@app.get("/token")
+async def token(ctx: HttpContext, n=Depend(new_nonce, use_cache=False)):
+    ...
+```
+
+The cache lives for one request (one WebSocket connection) and is never shared
+across requests; process-wide objects belong on `app.state`.
 
 **Cleanup.** A generator dependency yields its value; put teardown in `finally` —
 after the handler the generator is *closed*, so code after a bare `yield` never runs:
@@ -133,10 +151,10 @@ cleanup ran (a flag, a closed connection).
 
 - `def dep(ctx): …` declared as plain `Depend(dep)` on 1.0.0rc1+: `ctx` is not passed,
   so the call fails or the parameter silently gets its default. Add `get_context=True`.
-- Expecting per-request caching: Sillo calls a dependency each time it is declared, even
-  twice in one request. Share one object by depending on a single wrapper, or stash it on
-  `ctx.state`.
-- `Depend(fn, use_cache=False)`, `Depends(...)`, `scope="request"` — none exist.
+- Expecting a dependency result to persist across requests: the cache is per request
+  (one WebSocket connection). Put process-wide objects on `app.state`.
+- `Depends(...)`, `scope="request"` — none exist. The opt-out is
+  `Depend(fn, use_cache=False)`.
 - Code after `yield` without `try/finally`: it never runs.
 - Doing per-process setup in a dependency (building a pool per request); do it at
   startup.

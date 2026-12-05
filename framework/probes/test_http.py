@@ -82,7 +82,6 @@ def test_depend_get_context_defaults_to_false():
     """Changed in 1.0.0rc1. Much of the v1.0 guide text still says True."""
     params = inspect.signature(Depend.__init__).parameters
     assert params["get_context"].default is False
-    assert "use_cache" not in params  # documented, never implemented
 
     app = SilloApp()
 
@@ -712,8 +711,8 @@ def test_body_model_errors_are_http_422_and_marker_errors_are_request_validation
     assert q["kind"] == "marker" and q["errors"][0]["loc"] == ["query", "limit"]
 
 
-def test_dependencies_are_not_cached_per_request():
-    """The DI guide promises per-request caching; 1.0 calls the dependency every time."""
+def test_dependencies_are_cached_per_request():
+    """Every dependency is resolved once per request, including leaf dependencies."""
     calls: list[str] = []
 
     def get_db():
@@ -727,10 +726,29 @@ def test_dependencies_are_not_cached_per_request():
 
     @app.get("/x")
     async def x(ctx: HttpContext, a=Depend(get_db), b=Depend(get_db), c=Depend(repo)):
+        return {"same": a is b, "nested": a is c}
+
+    assert TestClient(app).get("/x").json() == {"same": True, "nested": True}
+    assert calls == ["db"]
+
+
+def test_depend_use_cache_false_runs_each_declaration():
+    """Depend(fn, use_cache=False) opts out of the per-request cache."""
+    assert inspect.signature(Depend.__init__).parameters["use_cache"].default is True
+    calls: list[str] = []
+
+    def nonce():
+        calls.append("nonce")
+        return object()
+
+    app = SilloApp()
+
+    @app.get("/x")
+    async def x(ctx: HttpContext, a=Depend(nonce, use_cache=False), b=Depend(nonce, use_cache=False)):
         return {"same": a is b}
 
     assert TestClient(app).get("/x").json() == {"same": False}
-    assert calls == ["db", "db", "db"]
+    assert calls == ["nonce", "nonce"]
 
 
 def test_router_and_app_level_dependencies_run_for_every_route():
